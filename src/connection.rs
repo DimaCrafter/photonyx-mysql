@@ -1,53 +1,82 @@
-use std::any::Any;
-use bindings::{db::{DatabaseConnection, DatabaseImpl, EntityHandle, EntityList, ModelMeta, ModelsCheck, QueryBuilder}, validator_json};
+use bindings::{
+    db::{
+        DatabaseConnection, DatabaseImpl, EntityHandle, EntityList, ModelMeta, ModelsCheck,
+        QueryBuilder,
+    },
+    validator_json,
+};
 use chrono::{TimeZone, Utc};
 use json::JsonValue;
-use mysql::{OptsBuilder, Pool, Row, Value, prelude::Queryable};
+use mysql::{prelude::Queryable, OptsBuilder, Pool, Row, Value};
+use photonyx_diag::{err, Context, Error};
+use std::any::Any;
 
-use crate::{dialect::MySqlDialect, introspect::MySqlSession, model::fill_model_entity, query::{SqlPart, SqlQuery}};
-
+use crate::{
+    dialect::MySqlDialect,
+    introspect::MySqlSession,
+    model::fill_model_entity,
+    query::{SqlPart, SqlQuery},
+};
 
 validator_json! {
-	ConnectionConfig,
+    ConnectionConfig,
     host: String,
-	port: u16,
+    port: u16,
     name: String,
     username: String,
     password: String
 }
 
+/// `ERROR 1146 (42S02): message`, as the `mysql` client prints it
+pub fn mysql_error(error: mysql::Error) -> Error {
+    return match error {
+        mysql::Error::MySqlError(error) => {
+            err!("ERROR {} ({}): {}", error.code, error.state, error.message)
+        }
+        // `Display` of the outer enum wraps these in `DriverError { ... }`
+        mysql::Error::DriverError(error) => Error::new(error.to_string()),
+        mysql::Error::IoError(error) => Error::new(error.to_string()),
+        mysql::Error::CodecError(error) => Error::new(error.to_string()),
+        mysql::Error::UrlError(error) => Error::new(error.to_string()),
+        other => Error::new(other.to_string()),
+    };
+}
+
+fn query_error(error: mysql::Error, sql: &str) -> Error {
+    return mysql_error(error).detail(format!("SQL: {sql}"));
+}
 
 pub struct MySqlConnection {
-    pool: Pool
+    pool: Pool,
 }
 
 impl MySqlConnection {
-    pub fn new (opts: OptsBuilder) -> Result<Self, String> {
+    pub fn new(opts: OptsBuilder) -> Result<Self, Error> {
         return Ok(MySqlConnection {
-            pool: Pool::new(opts).map_err(|error| error.to_string())?
+            pool: Pool::new(opts).map_err(mysql_error)?,
         });
     }
 }
 
-pub fn connection_opts (raw_config: &JsonValue) -> Result<OptsBuilder, String> {
+pub fn connection_opts(raw_config: &JsonValue) -> Result<OptsBuilder, Error> {
     let mut config = ConnectionConfig {
         host: "127.0.0.1".to_owned(),
         port: 3306,
         name: String::new(),
         username: String::new(),
-        password: String::new()
+        password: String::new(),
     };
 
     if let Err(error) = config.assign_json(raw_config) {
-        return Err(format!("Failed to parse config branch {}: {}", error.path.join("."), error.message));
+        return Err(err!("`{}`: {}", error.path.join("."), error.message));
     }
 
     if config.name.is_empty() {
-        return Err("name: field is required".to_owned());
+        return Err(err!("`name` is required"));
     }
 
     if config.username.is_empty() {
-        return Err("username: field is required".to_owned());
+        return Err(err!("`username` is required"));
     }
 
     let mut opts = OptsBuilder::new()
@@ -64,41 +93,35 @@ pub fn connection_opts (raw_config: &JsonValue) -> Result<OptsBuilder, String> {
 }
 
 impl MySqlConnection {
-    pub fn get_conn (&self) -> Result<mysql::PooledConn, String> {
-        match self.pool.get_conn() {
-            Err(error) => {
-                return Err(format!("Failed to get MySQL connection from pool: {}", error.to_string()));
-            }
-            Ok(conn) => {
-                return Ok(conn);
-            }
-        }
+    pub fn get_conn(&self) -> Result<mysql::PooledConn, Error> {
+        return self
+            .pool
+            .get_conn()
+            .map_err(mysql_error)
+            .context("get connection");
     }
 }
 
 impl DatabaseConnection for MySqlConnection {
-	fn as_any (&self) -> &dyn Any {
-		return self;
-	}
+    fn as_any(&self) -> &dyn Any {
+        return self;
+    }
 
-    fn new_query (&self, table: &str) -> Box<dyn QueryBuilder> {
+    fn new_query(&self, table: &str) -> Box<dyn QueryBuilder> {
         return Box::new(SqlQuery::new(table));
     }
 
-    fn exec_value (&mut self, query_any: Box<dyn Any>) -> Result<Option<Box<dyn Any>>, String> {
+    fn exec_value(&mut self, query_any: Box<dyn Any>) -> Result<Option<Box<dyn Any>>, Error> {
         let mut conn = self.get_conn()?;
 
         let query_box = match query_any.downcast::<SqlPart>() {
             Ok(value) => value,
-            Err(_) => return Err("Invalid query type passed".to_owned())
+            Err(_) => return Err(err!("invalid query type")),
         };
 
         let result: Option<Row> = match conn.exec_first(&query_box.raw, query_box.params) {
             Ok(value) => value,
-            Err(error) => {
-                println!("DEBUG: {}", &query_box.raw);
-                return Err(error.to_string());
-            }
+            Err(error) => return Err(query_error(error, &query_box.raw)),
         };
 
         if let Some(mut row) = result {
@@ -110,18 +133,25 @@ impl DatabaseConnection for MySqlConnection {
                     Value::UInt(number) => {
                         let b = Box::new(number);
                         Some(b)
-                    },
+                    }
                     Value::Float(number) => Some(Box::new(number)),
                     Value::Double(number) => Some(Box::new(number)),
                     Value::Date(year, month, day, hour, min, sec, _) => {
-                        let datetime = Utc.with_ymd_and_hms(year as i32, month as u32, day as u32, hour as u32, min as u32, sec as u32);
+                        let datetime = Utc.with_ymd_and_hms(
+                            year as i32,
+                            month as u32,
+                            day as u32,
+                            hour as u32,
+                            min as u32,
+                            sec as u32,
+                        );
                         if let chrono::offset::LocalResult::Single(parsed) = datetime {
                             Some(Box::new(parsed))
                         } else {
                             None
                         }
-                    },
-                    Value::Time(_, _, _, _, _, _) => None
+                    }
+                    Value::Time(_, _, _, _, _, _) => None,
                 });
             }
         }
@@ -129,20 +159,21 @@ impl DatabaseConnection for MySqlConnection {
         return Ok(None);
     }
 
-    fn exec_first (&mut self, model: &ModelMeta, query_any: Box<dyn Any>) -> Result<Option<EntityHandle>, String> {
+    fn exec_first(
+        &mut self,
+        model: &ModelMeta,
+        query_any: Box<dyn Any>,
+    ) -> Result<Option<EntityHandle>, Error> {
         let mut conn = self.get_conn()?;
 
         let query_box = match query_any.downcast::<SqlPart>() {
             Ok(value) => value,
-            Err(_) => return Err("Invalid query type passed".to_owned())
+            Err(_) => return Err(err!("invalid query type")),
         };
 
         let result: Option<Row> = match conn.exec_first(&query_box.raw, query_box.params) {
             Ok(value) => value,
-            Err(error) => {
-                println!("DEBUG: {}", &query_box.raw);
-                return Err(error.to_string());
-            }
+            Err(error) => return Err(query_error(error, &query_box.raw)),
         };
 
         if let Some(value) = result {
@@ -158,20 +189,21 @@ impl DatabaseConnection for MySqlConnection {
         return Ok(None);
     }
 
-    fn exec_all (&mut self, model: &ModelMeta, query_any: Box<dyn Any>) -> Result<EntityList, String> {
+    fn exec_all(
+        &mut self,
+        model: &ModelMeta,
+        query_any: Box<dyn Any>,
+    ) -> Result<EntityList, Error> {
         let mut conn = self.get_conn()?;
 
         let query_box = match query_any.downcast::<SqlPart>() {
             Ok(value) => value,
-            Err(_) => return Err("Invalid query type passed".to_owned())
+            Err(_) => return Err(err!("invalid query type")),
         };
 
         let iter = match conn.exec_iter(&query_box.raw, query_box.params) {
             Ok(value) => value,
-            Err(error) => {
-                println!("DEBUG: {}", &query_box.raw);
-                return Err(error.to_string());
-            }
+            Err(error) => return Err(query_error(error, &query_box.raw)),
         };
 
         let mut result = model.init_entity_list();
@@ -186,30 +218,30 @@ impl DatabaseConnection for MySqlConnection {
 
                     result.push(entity);
                 }
-                Err(error) => {
-                    return Err(error.to_string());
-                }
+                Err(error) => return Err(query_error(error, &query_box.raw)),
             }
         }
 
         return Ok(result);
     }
 
-    fn check_models (&self, models: &[(String, String)]) -> Result<Option<ModelsCheck>, String> {
+    fn check_models(&self, models: &[(String, String)]) -> Result<Option<ModelsCheck>, Error> {
         let mut session = MySqlSession::new(self.get_conn()?);
-        return photonyx_sql_shared::migrate::check_models(&mut session, &MySqlDialect, models).map(Some);
+        return photonyx_sql_shared::migrate::check_models(&mut session, &MySqlDialect, models)
+            .map(Some);
     }
 }
-
 
 pub struct MySqlImpl;
 
 impl DatabaseImpl for MySqlImpl {
-	fn get_id (&self) -> String {
-		return "mysql".to_owned();
-	}
+    fn get_id(&self) -> String {
+        return "mysql".to_owned();
+    }
 
-    fn connect (&self, raw_config: &JsonValue) -> Result<Box<dyn DatabaseConnection>, String> {
-        return Ok(Box::new(MySqlConnection::new(connection_opts(raw_config)?)?));
+    fn connect(&self, raw_config: &JsonValue) -> Result<Box<dyn DatabaseConnection>, Error> {
+        return Ok(Box::new(MySqlConnection::new(connection_opts(
+            raw_config,
+        )?)?));
     }
 }

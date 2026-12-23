@@ -229,7 +229,9 @@ fn normalized_schema_is_the_same_on_both_servers() {
 
         migrate_to(
             session.as_mut(),
-            &ModelSet { groups: vec![Group::new_detached("main".to_owned())] },
+            &ModelSet {
+                groups: vec![Group::new_detached("main".to_owned())],
+            },
             &set,
             &defaults,
         );
@@ -531,7 +533,9 @@ fn apply_then_drift_is_empty() {
         .is_ok());
 
         let state = migrate::status(session.as_mut(), &MySqlDialect, &dir).unwrap();
-        assert!(state.pending.is_empty() && state.changed_files.is_empty() && state.missed.is_empty());
+        assert!(
+            state.pending.is_empty() && state.changed_files.is_empty() && state.missed.is_empty()
+        );
 
         drop_tables(session.as_mut(), "pnx_t_");
         let _ = fs::remove_dir_all(&dir);
@@ -567,9 +571,9 @@ fn update_now_generated_and_expression_defaults_have_no_drift() {
         let mut session = connect(&config);
         drop_tables(session.as_mut(), "pnx_t_");
 
-		let empty_model_set = ModelSet {
-			groups: vec![Group::new_detached("main".to_owned())]
-		};
+        let empty_model_set = ModelSet {
+            groups: vec![Group::new_detached("main".to_owned())],
+        };
 
         migrate_to(session.as_mut(), &empty_model_set, &set, &[]);
         let actual = assert_no_drift(session.as_mut(), &set, &[], "pnx_t_", label);

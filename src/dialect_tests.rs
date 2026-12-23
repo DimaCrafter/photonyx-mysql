@@ -1,7 +1,8 @@
 use crate::dialect::MySqlDialect;
 use photonyx_models::{check::check, ir::*, parse::parse_entity};
 use photonyx_sql_shared::{
-    migrate::{split_statements, FileStatement}, plan, SqlDialect,
+    migrate::{split_statements, FileStatement},
+    plan, SqlDialect,
 };
 use std::path::Path;
 
@@ -291,14 +292,17 @@ fn dialect_block_errors() {
         "kind: table\ntable: things\nfields:\n  id: { type: u32, mysql: { charset: latin1 } }\n",
     )]);
     let error = plan(&empty(), &set, "main", &MySqlDialect, &[]).unwrap_err();
-    assert!(error.contains("unknown key `charset`"), "{error}");
+    assert!(
+        error.to_string().contains("unknown key `charset`"),
+        "{error}"
+    );
 
     let set = models(&[(
         "Thing",
         "kind: table\ntable: things\nfields:\n  id: string(20000)\n",
     )]);
     let error = plan(&empty(), &set, "main", &MySqlDialect, &[]).unwrap_err();
-    assert!(error.contains("use text"), "{error}");
+    assert!(error.to_string().contains("use text"), "{error}");
 }
 
 const STAMPED: &str = r#"
@@ -365,26 +369,34 @@ fn generated_and_expression_default_errors() {
     };
 
     let error = error_of("total: { type: u64, mysql: { generated: \"id * 2\" } }");
-    assert!(error.contains("must be nullable"), "{error}");
+    assert!(error.to_string().contains("must be nullable"), "{error}");
     let error = error_of("total: { type: ?u64, mysql: { stored: true } }");
     assert!(
-        error.contains("only together with mysql.generated"),
+        error
+            .to_string()
+            .contains("only together with mysql.generated"),
         "{error}"
     );
     let error =
         error_of("code: { type: string(36), default: \"x\", mysql: { default: \"uuid()\" } }");
     assert!(
-        error.contains("`default` and `mysql.default` together"),
+        error
+            .to_string()
+            .contains("`default` and `mysql.default` together"),
         "{error}"
     );
     let error = error_of("total: { type: ?u64, default: 1, mysql: { generated: \"id * 2\" } }");
     assert!(
-        error.contains("a generated column can not have a default"),
+        error
+            .to_string()
+            .contains("a generated column can not have a default"),
         "{error}"
     );
     let error = error_of("code: { type: string(36), mysql: { default: 5 } }");
     assert!(
-        error.contains("mysql.default: expected a non-empty string"),
+        error
+            .to_string()
+            .contains("mysql.default: expected a non-empty string"),
         "{error}"
     );
 }
