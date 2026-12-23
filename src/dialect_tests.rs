@@ -456,3 +456,22 @@ fn split_statements_by_semicolons() {
         ]
     );
 }
+
+#[test]
+fn foreign_key_update_policy() {
+    let before = models(&[("Team", TEAM), ("Member", MEMBER)]);
+    for (policy, sql) in [
+        ("restrict", "RESTRICT"),
+        ("cascade", "CASCADE"),
+        ("set_null", "SET NULL"),
+    ] {
+        let team = TEAM.replace(
+            "delete: set_null",
+            &format!("delete: set_null, update: {policy}"),
+        );
+        assert_eq!(ddl(&before, &models(&[("Team", &team), ("Member", MEMBER)])), format!("\
+ALTER TABLE `teams` DROP FOREIGN KEY `teams_owner_fk`;
+ALTER TABLE `teams` ADD CONSTRAINT `teams_owner_fk` FOREIGN KEY (`owner`) REFERENCES `members` (`id`) ON DELETE SET NULL ON UPDATE {sql};
+"));
+    }
+}

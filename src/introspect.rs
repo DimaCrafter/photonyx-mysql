@@ -257,7 +257,7 @@ pub fn introspect(session: &mut dyn SqlSession) -> Result<DbSchema, Error> {
     }
 
     let rows = session.query(
-		"SELECT k.TABLE_NAME, k.CONSTRAINT_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.UNIQUE_CONSTRAINT_NAME, r.DELETE_RULE \
+		"SELECT k.TABLE_NAME, k.CONSTRAINT_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.UNIQUE_CONSTRAINT_NAME, r.DELETE_RULE, r.UPDATE_RULE \
 		FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
 		ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.TABLE_NAME = k.TABLE_NAME AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
 		WHERE k.TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME IS NOT NULL \
@@ -282,11 +282,8 @@ pub fn introspect(session: &mut dyn SqlSession) -> Result<DbSchema, Error> {
                     ref_table: text_of(row, 3),
                     ref_columns: Vec::new(),
                     ref_index,
-                    on_delete: match text_of(row, 6).as_str() {
-                        "CASCADE" => OnDelete::Cascade,
-                        "SET NULL" => OnDelete::SetNull,
-                        _ => OnDelete::Restrict,
-                    },
+                    on_delete: ref_action(&text_of(row, 6)),
+                    on_update: ref_action(&text_of(row, 7)),
                     name,
                 });
                 table.foreign_keys.len() - 1
@@ -307,6 +304,14 @@ pub fn introspect(session: &mut dyn SqlSession) -> Result<DbSchema, Error> {
     }
 
     return Ok(schema);
+}
+
+fn ref_action(rule: &str) -> RefAction {
+    return match rule {
+        "CASCADE" => RefAction::Cascade,
+        "SET NULL" => RefAction::SetNull,
+        _ => RefAction::Restrict,
+    };
 }
 
 fn fk_index(fk: &ForeignKey, indexes: &[IndexSchema], primary: &[String]) -> String {

@@ -206,8 +206,8 @@ fields:
   parent: ?u32
 indexes:
   primary:          [id]
-  allId:            { columns: [allId], link: PnxAll, delete: cascade, constraint: pnx_t_ref_all }
-  pnx_t_ref_name:   { columns: [name, code], link: PnxAll.name, delete: set_null }
+  allId:            { columns: [allId], link: PnxAll, delete: cascade, update: cascade, constraint: pnx_t_ref_all }
+  pnx_t_ref_name:   { columns: [name, code], link: PnxAll.name, delete: set_null, update: set_null }
   pnx_t_ref_parent: { columns: [parent], link: PnxRef, delete: restrict }
 "#;
 
@@ -289,10 +289,12 @@ fn normalized_schema_is_the_same_on_both_servers() {
                 fk("pnx_t_ref_all").index.as_str(),
                 fk("pnx_t_ref_all").on_delete
             ),
-            ("allId", OnDelete::Cascade)
+            ("allId", RefAction::Cascade)
         );
         assert_eq!(fk("pnx_t_ref_name").ref_index.as_deref(), Some("name"));
-        assert_eq!(fk("pnx_t_ref_name").on_delete, OnDelete::SetNull);
+        assert_eq!(fk("pnx_t_ref_name").on_delete, RefAction::SetNull);
+        assert_eq!(fk("pnx_t_ref_all").on_update, RefAction::Cascade);
+        assert_eq!(fk("pnx_t_ref_name").on_update, RefAction::SetNull);
         assert_eq!(fk("pnx_t_ref_parent").ref_index, None);
 
         // A table written by hand in the old style: display widths, FK without ON DELETE,

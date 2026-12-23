@@ -472,21 +472,31 @@ fn index_sql(index: &IndexSchema) -> String {
     return result;
 }
 
-fn foreign_key_sql(fk: &ForeignKey) -> String {
-    let on_delete = match fk.on_delete {
-        OnDelete::Restrict => "RESTRICT",
-        OnDelete::Cascade => "CASCADE",
-        OnDelete::SetNull => "SET NULL",
-        OnDelete::NoAction => "NO ACTION",
+fn action_sql(action: RefAction) -> &'static str {
+    return match action {
+        RefAction::Restrict => "RESTRICT",
+        RefAction::Cascade => "CASCADE",
+        RefAction::SetNull => "SET NULL",
+        RefAction::NoAction => "NO ACTION",
     };
+}
 
-    return format!(
-        "CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}) ON DELETE {on_delete}",
+fn foreign_key_sql(fk: &ForeignKey) -> String {
+    let mut result = format!(
+        "CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} ({}) ON DELETE {}",
         ident(&fk.name),
         ident_list(&fk.columns),
         ident(&fk.ref_table),
-        ident_list(&fk.ref_columns)
+        ident_list(&fk.ref_columns),
+        action_sql(fk.on_delete)
     );
+
+    if fk.on_update != RefAction::NoAction {
+        result.push_str(" ON UPDATE ");
+        result.push_str(action_sql(fk.on_update));
+    }
+
+    return result;
 }
 
 fn options_sql(options: &BTreeMap<String, String>) -> Vec<String> {
