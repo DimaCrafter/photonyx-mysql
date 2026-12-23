@@ -1,7 +1,7 @@
 use std::any::Any;
 
 use bindings::{c::Slice, db::QueryBuilder};
-use json::{object::Object, Array, JsonValue};
+use json::{number::Number, object::Object, Array, JsonValue};
 use mysql::Value;
 use photonyx_diag::{err, log};
 
@@ -41,7 +41,7 @@ impl SqlPart {
             JsonValue::Null => Value::NULL,
             JsonValue::Short(value) => Value::Bytes(value.as_bytes().to_owned()),
             JsonValue::String(value) => Value::Bytes(value.as_bytes().to_owned()),
-            JsonValue::Number(_) => Value::Double(value.as_f64().unwrap()),
+            JsonValue::Number(number) => number_value(*number),
             JsonValue::Boolean(value) => Value::from(value),
             JsonValue::Object(_) => {
                 log::error(
@@ -229,6 +229,19 @@ impl SqlPart {
     }
 }
 
+fn number_value(number: Number) -> Value {
+    // Integers above 2^53 lose precision in f64
+    if let (false, (positive, mantissa, 0)) = (number.is_nan(), number.as_parts()) {
+        if positive {
+            return Value::from(mantissa);
+        } else if let Ok(int) = i64::try_from(-(mantissa as i128)) {
+            return Value::Int(int);
+        }
+    }
+
+    return Value::Double(number.into());
+}
+
 fn match_cmp(maybe_op: &JsonValue) -> Option<(&str, &JsonValue)> {
     if let JsonValue::Object(maybe_op_obj) = maybe_op {
         let mut iter = maybe_op_obj.iter();
@@ -381,5 +394,31 @@ impl QueryBuilder for SqlQuery {
             println!("{}", &self.filter_part.raw);
             println!("-- {:?}", &self.filter_part.params);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn param(raw: &str) -> Value {
+        let mut part = SqlPart::new();
+        part.append_value(&json::parse(raw).unwrap());
+        part.params.remove(0)
+    }
+
+    #[test]
+    fn numbers() {
+        assert_eq!(param("0"), Value::from(0u64));
+        assert_eq!(param("9007199254740993"), Value::from(9007199254740993u64));
+        assert_eq!(param("18446744073709551615"), Value::from(u64::MAX));
+        assert_eq!(param("-9223372036854775808"), Value::Int(i64::MIN));
+        assert_eq!(
+            param("-18446744073709551615"),
+            Value::Double(-(u64::MAX as f64))
+        );
+        assert_eq!(param("1.5"), Value::Double(1.5));
+        assert_eq!(param("1e3"), Value::Double(1000.0));
+        assert!(matches!(number_value(f64::NAN.into()), Value::Double(v) if v.is_nan()));
     }
 }
