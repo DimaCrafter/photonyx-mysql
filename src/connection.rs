@@ -1,7 +1,7 @@
 use bindings::{
     db::{
-        DatabaseConnection, DatabaseImpl, EntityHandle, EntityList, ModelMeta, ModelsCheck,
-        QueryBuilder,
+        DatabaseConnection, DatabaseImpl, EntityHandle, EntityList, FieldInput, InsertError,
+        InsertErrorKind, ModelMeta, ModelsCheck, QueryBuilder,
     },
     validator_json,
 };
@@ -13,6 +13,7 @@ use std::any::Any;
 
 use crate::{
     dialect::MySqlDialect,
+    insert::build_insert,
     introspect::MySqlSession,
     model::fill_model_entity,
     query::{SqlPart, SqlQuery},
@@ -44,6 +45,19 @@ pub fn mysql_error(error: mysql::Error) -> Error {
 
 fn query_error(error: mysql::Error, sql: &str) -> Error {
     return mysql_error(error).detail(format!("SQL: {sql}"));
+}
+
+fn insert_error_kind(error: &mysql::Error) -> InsertErrorKind {
+    return match error {
+        mysql::Error::MySqlError(error) => match error.code {
+            // ER_DUP_ENTRY, ER_DUP_UNIQUE, ER_DUP_ENTRY_WITH_KEY_NAME
+            1062 | 1169 | 1586 => InsertErrorKind::Duplicate,
+            // ER_NO_REFERENCED_ROW, ER_NO_REFERENCED_ROW_2
+            1216 | 1452 => InsertErrorKind::ForeignKey,
+            _ => InsertErrorKind::Other,
+        },
+        _ => InsertErrorKind::Other,
+    };
 }
 
 pub struct MySqlConnection {
@@ -223,6 +237,20 @@ impl DatabaseConnection for MySqlConnection {
         }
 
         return Ok(result);
+    }
+
+    fn insert(&mut self, model: &ModelMeta, fields: &[FieldInput]) -> Result<u64, InsertError> {
+        let query = build_insert(model, fields)?;
+        let mut conn = self.get_conn()?;
+
+        if let Err(error) = conn.exec_drop(&query.raw, query.params) {
+            return Err(InsertError {
+                kind: insert_error_kind(&error),
+                error: query_error(error, &query.raw),
+            });
+        }
+
+        return Ok(conn.last_insert_id());
     }
 
     fn check_models(&self, models: &[(String, String)]) -> Result<Option<ModelsCheck>, Error> {

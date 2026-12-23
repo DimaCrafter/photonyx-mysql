@@ -12,7 +12,7 @@ pub struct SqlPart {
     pub params: Vec<Value>,
 }
 
-fn append_name(raw: &mut String, name: &str) {
+pub fn append_name(raw: &mut String, name: &str) {
     raw.push_str("`");
     if let Some((a, b)) = name.split_once('.') {
         raw.push_str(a);

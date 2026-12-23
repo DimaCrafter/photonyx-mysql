@@ -8,6 +8,7 @@ mod db_tests;
 mod dialect;
 #[cfg(test)]
 mod dialect_tests;
+mod insert;
 mod introspect;
 #[cfg(test)]
 mod introspect_tests;

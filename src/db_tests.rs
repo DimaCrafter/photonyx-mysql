@@ -2,7 +2,11 @@ use crate::dialect::MySqlDialect;
 use json::{object, JsonValue};
 use photonyx_models::{check::check, ir::*, parse::parse_entity};
 use photonyx_sql_shared::{
-    compare::drift, dialect::SqlSession, import::import, migrate, migration, plan, schema::*,
+    compare::drift,
+    dialect::{SqlSession, SqlValue},
+    import::import,
+    migrate, migration, plan,
+    schema::*,
     to_db, SqlDialect,
 };
 use std::{
@@ -643,5 +647,92 @@ fn update_now_generated_and_expression_defaults_have_no_drift() {
         assert_no_drift(session.as_mut(), &imported, &[], "pnx_t_", label);
 
         drop_tables(session.as_mut(), "pnx_t_");
+    }
+}
+
+extern "C" fn no_init() -> *mut std::ffi::c_void {
+    return std::ptr::null_mut();
+}
+
+extern "C" fn no_deinit(_: *mut std::ffi::c_void) {}
+
+extern "C" fn no_setter(_: *mut std::ffi::c_void, _: *const std::ffi::c_void) {}
+
+#[test]
+fn insert_keeps_values_and_reports_constraints() {
+    use bindings::db::{DatabaseImpl, FieldInput, FieldValue, InsertErrorKind, ModelMeta};
+
+    let set = models(&[
+        (
+            "Item",
+            "kind: table\ntable: pnx_ins_item\nfields:\n  id: { type: u32, auto: true }\n  name: string(16)\n  big: u64\n  at: datetime\n  made: { type: datetime, default: now }\n  parent: ?u32\nindexes:\n  primary: [id]\n  name: { columns: [name], unique: true }\n  parent: { columns: [parent], link: Item }\n",
+        ),
+    ]);
+    let runtime = photonyx_models::to_runtime(&set);
+    let model = ModelMeta::from_runtime(
+        &runtime,
+        "main",
+        "Item",
+        no_init,
+        no_deinit,
+        &[no_setter as _; 6],
+    )
+    .expect("model");
+
+    let fields = |name: &'static str, parent: FieldValue| {
+        [
+            FieldValue::Str(name.into()),
+            FieldValue::UInt(u64::MAX),
+            FieldValue::DateTime(1_600_000_000_000_000),
+            FieldValue::Now,
+            parent,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| FieldInput {
+            index: i as u32 + 1,
+            value,
+        })
+        .collect::<Vec<_>>()
+    };
+
+    for (label, config) in servers() {
+        let mut session = connect(&config);
+        drop_tables(session.as_mut(), "pnx_ins_");
+        let empty = ModelSet {
+            groups: vec![Group::new_detached("main".to_owned())],
+        };
+        migrate_to(session.as_mut(), &empty, &set, &[]);
+
+        let mut conn = crate::connection::MySqlImpl
+            .connect(&config)
+            .expect("connect");
+        let id = conn
+            .insert(&model, &fields("a'`б", FieldValue::Null))
+            .expect(label);
+        assert_eq!(id, 1, "{label}");
+
+        let rows = session
+            .query("SELECT name, CAST(big AS CHAR), CAST(at AS CHAR), CAST(made > '2020-01-01' AS CHAR) FROM pnx_ins_item", &[])
+            .expect("select");
+        assert_eq!(
+            rows,
+            [["a'`б", "18446744073709551615", "2020-09-13 12:26:40", "1"]
+                .map(|text| SqlValue::Bytes(text.as_bytes().to_owned()))
+                .to_vec()],
+            "{label}"
+        );
+
+        let error = conn
+            .insert(&model, &fields("a'`б", FieldValue::Null))
+            .unwrap_err();
+        assert_eq!(error.kind, InsertErrorKind::Duplicate, "{label}");
+
+        let error = conn
+            .insert(&model, &fields("b", FieldValue::UInt(77)))
+            .unwrap_err();
+        assert_eq!(error.kind, InsertErrorKind::ForeignKey, "{label}");
+
+        drop_tables(session.as_mut(), "pnx_ins_");
     }
 }
