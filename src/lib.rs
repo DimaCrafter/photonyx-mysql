@@ -8,13 +8,16 @@ mod db_tests;
 mod dialect;
 #[cfg(test)]
 mod dialect_tests;
-mod insert;
+
 mod introspect;
 #[cfg(test)]
 mod introspect_tests;
 mod model;
 mod query;
+#[cfg(test)]
+mod runtime_tests;
 mod session;
+mod write;
 
 #[unsafe(no_mangle)]
 pub fn provide_database() -> Box<dyn DatabaseImpl> {

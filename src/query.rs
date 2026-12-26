@@ -3,13 +3,14 @@ use std::any::Any;
 use bindings::{c::Slice, db::QueryBuilder};
 use json::{number::Number, object::Object, Array, JsonValue};
 use mysql::Value;
-use photonyx_diag::{err, log};
+use photonyx_diag::{err, log, Error};
 
 // todo: better SqlPart error tracing (like invalid op. or unsupported type)
 #[derive(Clone)]
 pub struct SqlPart {
     pub raw: String,
     pub params: Vec<Value>,
+    pub is_locking: bool,
 }
 
 pub fn append_name(raw: &mut String, name: &str) {
@@ -29,6 +30,7 @@ impl SqlPart {
         SqlPart {
             raw: String::new(),
             params: Vec::new(),
+            is_locking: false,
         }
     }
 
@@ -173,6 +175,10 @@ impl SqlPart {
             }
             "$in" => {
                 self.append(" IN (");
+                if arg.is_array() && arg.is_empty() {
+                    // `IN ()` is a syntax error
+                    self.append("NULL");
+                }
                 self.append_value(arg);
                 self.append(")");
             }
@@ -210,21 +216,6 @@ impl SqlPart {
             _ => {
                 log::error("Build query", &err!("unsupported comparison `{name}`"));
             }
-        }
-    }
-
-    pub fn limit(&mut self, offset: u32, length: u32) {
-        self.append(format!(" LIMIT {offset}, {length}"));
-    }
-
-    pub fn order_by(&mut self, key: &str, descending: bool) {
-        self.append(" ORDER BY ");
-        append_name(&mut self.raw, key);
-
-        if descending {
-            self.append(" DESC");
-        } else {
-            self.append(" ASC");
         }
     }
 }
@@ -298,7 +289,9 @@ pub struct SqlQuery {
     table: String,
     select_part: SqlSelect,
     where_part: SqlPart,
-    filter_part: SqlPart,
+    order_part: String,
+    limit: Option<(u32, u32)>,
+    is_locking: bool,
 }
 
 impl SqlQuery {
@@ -307,7 +300,9 @@ impl SqlQuery {
             table: table_name.to_owned(),
             select_part: SqlSelect::new(),
             where_part: SqlPart::new(),
-            filter_part: SqlPart::new(),
+            order_part: String::new(),
+            limit: None,
+            is_locking: false,
         }
     }
 
@@ -329,7 +324,19 @@ impl SqlQuery {
             result.append_part(self.where_part.clone());
         }
 
-        result.append_part(self.filter_part.clone());
+        if !self.order_part.is_empty() {
+            result.append(" ORDER BY ");
+            result.append(&self.order_part);
+        }
+
+        if let Some((offset, length)) = self.limit {
+            result.append(format!(" LIMIT {offset}, {length}"));
+        }
+
+        if self.is_locking {
+            result.append(" FOR UPDATE");
+            result.is_locking = true;
+        }
 
         return result;
     }
@@ -371,7 +378,23 @@ impl QueryBuilder for SqlQuery {
     }
 
     fn limit(&mut self, offset: u32, length: u32) {
-        self.filter_part.limit(offset, length);
+        self.limit = Some((offset, length));
+    }
+
+    fn order_by(&mut self, column: &str, descending: bool) -> Result<(), Error> {
+        if !self.order_part.is_empty() {
+            self.order_part.push_str(", ");
+        }
+
+        append_name(&mut self.order_part, column);
+        self.order_part
+            .push_str(if descending { " DESC" } else { " ASC" });
+        return Ok(());
+    }
+
+    fn for_update(&mut self) -> Result<(), Error> {
+        self.is_locking = true;
+        return Ok(());
     }
 
     fn debug(&self) {
@@ -390,9 +413,16 @@ impl QueryBuilder for SqlQuery {
             println!("-- {:?}", &self.where_part.params);
         }
 
-        if !self.filter_part.raw.is_empty() {
-            println!("{}", &self.filter_part.raw);
-            println!("-- {:?}", &self.filter_part.params);
+        if !self.order_part.is_empty() {
+            println!("ORDER BY {}", &self.order_part);
+        }
+
+        if let Some((offset, length)) = self.limit {
+            println!("LIMIT {offset}, {length}");
+        }
+
+        if self.is_locking {
+            println!("FOR UPDATE");
         }
     }
 }
@@ -405,6 +435,21 @@ mod tests {
         let mut part = SqlPart::new();
         part.append_value(&json::parse(raw).unwrap());
         part.params.remove(0)
+    }
+
+    #[test]
+    fn clauses_do_not_depend_on_call_order() {
+        let mut query = SqlQuery::new("items");
+        query.for_update().unwrap();
+        query.limit(0, 5);
+        query.order_by("day", true).unwrap();
+        query.order_by("id", false).unwrap();
+        QueryBuilder::query(&mut query, &json::parse(r#"{"id":{"$in":[]}}"#).unwrap());
+
+        assert_eq!(
+            query.build().raw,
+            "SELECT * FROM `items` WHERE `id` IN (NULL) ORDER BY `day` DESC, `id` ASC LIMIT 0, 5 FOR UPDATE"
+        );
     }
 
     #[test]

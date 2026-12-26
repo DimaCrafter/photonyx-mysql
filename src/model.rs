@@ -98,7 +98,7 @@ fn parse_integer(value: &Value) -> Option<i128> {
     };
 }
 
-fn value_to_bytes(value: &Value) -> Vec<u8> {
+pub fn value_to_bytes(value: &Value) -> Vec<u8> {
     return match value {
         Value::Bytes(raw) => raw.clone(),
         Value::Int(number) => number.to_string().into_bytes(),
@@ -112,7 +112,7 @@ fn value_to_bytes(value: &Value) -> Vec<u8> {
     };
 }
 
-fn parse_datetime(value: &Value) -> Option<DateTime<Utc>> {
+pub fn parse_datetime(value: &Value) -> Option<DateTime<Utc>> {
     match value {
         Value::Date(year, month, day, hour, min, sec, micros) => {
             let datetime = Utc.with_ymd_and_hms(

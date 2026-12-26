@@ -53,7 +53,7 @@ fn config_of(url: &str) -> JsonValue {
 }
 
 /// Configured servers: `(label, config)`
-fn servers() -> Vec<(&'static str, JsonValue)> {
+pub fn servers() -> Vec<(&'static str, JsonValue)> {
     let mut result = Vec::new();
     for (label, key) in [
         ("mysql", "PHOTONYX_TEST_MYSQL_URL"),
@@ -660,7 +660,7 @@ extern "C" fn no_setter(_: *mut std::ffi::c_void, _: *const std::ffi::c_void) {}
 
 #[test]
 fn insert_keeps_values_and_reports_constraints() {
-    use bindings::db::{DatabaseImpl, FieldInput, FieldValue, InsertErrorKind, ModelMeta};
+    use bindings::db::{DatabaseImpl, FieldInput, FieldValue, QueryErrorKind, ModelMeta};
 
     let set = models(&[
         (
@@ -726,12 +726,12 @@ fn insert_keeps_values_and_reports_constraints() {
         let error = conn
             .insert(&model, &fields("a'`б", FieldValue::Null))
             .unwrap_err();
-        assert_eq!(error.kind, InsertErrorKind::Duplicate, "{label}");
+        assert_eq!(error.kind, QueryErrorKind::Duplicate, "{label}");
 
         let error = conn
             .insert(&model, &fields("b", FieldValue::UInt(77)))
             .unwrap_err();
-        assert_eq!(error.kind, InsertErrorKind::ForeignKey, "{label}");
+        assert_eq!(error.kind, QueryErrorKind::ForeignKey, "{label}");
 
         drop_tables(session.as_mut(), "pnx_ins_");
     }
